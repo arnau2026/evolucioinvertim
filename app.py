@@ -12,7 +12,7 @@ DEFAULT_FILE = Path(__file__).with_name('Longs y shorts 1.xlsx')
 INITIAL_CAPITAL = 100_000.0
 CASH_RESERVE = 0.25
 MAX_POSITIONS = 8
-HEDGE_BETA = 2.0
+DEFAULT_HEDGE_MULTIPLIER = 2.0
 TZ = ZoneInfo('Europe/Madrid')
 BENCHMARKS = {'S&P 500': 'SPY', 'Nasdaq 100': 'QQQ', }
 COLORS = {'Cartera': '#087f8c', 'Cartera + coberturas': '#6f2dbd', 'S&P 500': '#e07a3f', 'Nasdaq 100': '#2563eb'}
@@ -101,7 +101,7 @@ def prepare_events(trades, sessions, today):
     return t
 
 
-def backtest(trades, prices, capital, today):
+def backtest(trades, prices, capital, today, hedge_multiplier):
     sessions = prices.index[prices.index <= today]
     t = prepare_events(trades, sessions, today)
     longs = t[t['Tipo'].eq('long') & t['Sesión entrada'].notna()].copy()
@@ -189,7 +189,7 @@ def backtest(trades, prices, capital, today):
             p = price_of('QQQ')
             if not np.isfinite(p) or p <= 0:
                 raise ValueError(f'Sin precio QQQ para el short del {date:%d/%m/%Y}.')
-            notional = HEDGE_BETA * invested
+            notional = hedge_multiplier * invested
             tid = int(trade['ID'])
             h = {'shares': notional / p, 'entry_price': p, 'notional': notional}
             active_hedges[tid] = h
@@ -243,9 +243,11 @@ def result_color(v):
 
 today = pd.Timestamp(datetime.now(TZ).date())
 st.title('Rentabilidad de la cartera')
-a, b, c = st.columns([2.2, 5, 1.4], vertical_alignment='bottom')
+a, m, b, c = st.columns([2.2, 1.8, 5, 1.4], vertical_alignment='bottom')
 with a:
     capital = st.number_input('Capital inicial ($)', min_value=1_000.0, value=INITIAL_CAPITAL, step=10_000.0, format='%.0f')
+with m:
+    hedge_multiplier = st.number_input('Multiplicador cobertura QQQ', min_value=0.0, max_value=10.0, value=DEFAULT_HEDGE_MULTIPLIER, step=0.25, format='%.2f')
 with b:
     year = st.radio('Periodo', ['Completo', 2022, 2023, 2024, 2025, 2026], index=0, horizontal=True)
 period_label = '2022–2026' if year == 'Completo' else str(year)
@@ -253,20 +255,24 @@ with c:
     if st.button('↻ Actualizar', type='primary', use_container_width=True):
         st.cache_data.clear()
         st.rerun()
-st.caption('8 posiciones máximo · 75% invertido inicialmente · 25% de reserva · sin rebalanceo · short QQQ ×2 del valor invertido')
+st.caption('8 posiciones máximo · 75% invertido inicialmente · 25% de reserva · sin rebalanceo · short QQQ ×multiplicador del valor invertido')
 
 try:
     source = DEFAULT_FILE
     if not source.is_file():
         raise FileNotFoundError(f'No se encuentra {source.name} en la carpeta del proyecto: {source.parent}. Coloca el Excel junto a app.py.')
+    st.caption(f'Excel utilizado: {source.name} · Última modificación: {datetime.fromtimestamp(source.stat().st_mtime, TZ):%d/%m/%Y %H:%M:%S}')
     trades = read_trades(source)
+    current_hedges = trades[(trades['Tipo'] == 'short') & (trades['Salida'].ge(today)) & (trades['Entrada'].le(today))]
+    if not current_hedges.empty:
+        st.caption('Cobertura vigente en Excel: ' + '; '.join(f"{r.Entrada:%d/%m/%Y} a {r.Salida:%d/%m/%Y}" for r in current_hedges.itertuples(index=False)))
     tickers = tuple(sorted(set(trades['Ticker']) | set(BENCHMARKS.values())))
     start = min(trades['Entrada'].min(), pd.Timestamp('2022-01-01')) - pd.Timedelta(days=10)
     prices = get_prices(tickers, start.strftime('%Y-%m-%d'), (today + pd.Timedelta(days=2)).strftime('%Y-%m-%d'))
     missing = [t for t in tickers if t not in prices or prices[t].dropna().empty]
     if missing:
         raise ValueError('Faltan cotizaciones para: ' + ', '.join(missing) + '. No se omiten operaciones silenciosamente.')
-    equity, long_history, hedge_history, warnings = backtest(trades, prices, capital, today)
+    equity, long_history, hedge_history, warnings = backtest(trades, prices, capital, today, hedge_multiplier)
     all_eq = equity[['Cartera', 'Cartera + coberturas']].copy()
     for label, ticker in BENCHMARKS.items():
         s = prices[ticker].reindex(equity.index).ffill()
@@ -351,7 +357,7 @@ try:
         st.warning('\n'.join(sorted(set(warnings))))
     st.caption('Backtest continuo desde la primera operación disponible; el selector muestra años naturales sin reiniciar capital. '
                'El 25% es la reserva inicial, no un porcentaje fijo diario. Cada posición utiliza un hueco de 8 y sus propios ingresos de venta para la siguiente compra. '
-               'Las coberturas QQQ se dimensionan al abrir al 200% del valor de mercado invertido en acciones, sin redimensionarlas. '
+               'Las coberturas QQQ se dimensionan al abrir al multiplicador seleccionado del valor de mercado invertido en acciones, sin redimensionarlas. '
                'Precios ajustados de Yahoo Finance; ejecución al cierre de la primera sesión igual o posterior a la fecha indicada. '
                'Sin costes, intereses, comisiones de préstamo, slippage, impuestos ni margen exigido. '
                'Las fechas futuras del Excel no se ejecutan hasta que llegue su sesión.')

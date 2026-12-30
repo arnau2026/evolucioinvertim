@@ -249,15 +249,11 @@ with c:
         st.cache_data.clear()
         st.rerun()
 st.caption('8 posiciones máximo · 75% invertido inicialmente · 25% de reserva · sin rebalanceo · short QQQ ×2 del valor invertido')
-with st.expander('Archivo de operaciones', expanded=not DEFAULT_FILE.exists()):
-    uploaded = st.file_uploader('Subir Longs y shorts 1.xlsx', type=['xlsx'])
-    st.caption('Si el archivo está junto a app.py, se carga automáticamente. También puedes subirlo aquí.')
 
 try:
-    source = uploaded if uploaded is not None else DEFAULT_FILE
-    if uploaded is None and not DEFAULT_FILE.exists():
-        st.info('Sube el archivo «Longs y shorts 1.xlsx» para calcular el backtest.')
-        st.stop()
+    source = DEFAULT_FILE
+    if not source.is_file():
+        raise FileNotFoundError(f'No se encuentra {source.name} en la carpeta del proyecto: {source.parent}. Coloca el Excel junto a app.py.')
     trades = read_trades(source)
     tickers = tuple(sorted(set(trades['Ticker']) | set(BENCHMARKS.values())))
     start = min(trades['Entrada'].min(), pd.Timestamp('2022-01-01')) - pd.Timedelta(days=10)

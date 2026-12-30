@@ -214,11 +214,15 @@ def backtest(trades, prices, capital, today):
 
 def stats(s):
     if len(s) < 2 or s.iloc[0] <= 0:
-        return np.nan, np.nan, np.nan
+        return np.nan, np.nan, np.nan, np.nan
     n = s / s.iloc[0]
     dd = n / n.cummax() - 1
-    ret, mdd = n.iloc[-1] - 1, dd.min()
-    return ret, mdd, ret / abs(mdd) if mdd < 0 else np.nan
+    total_return = n.iloc[-1] - 1
+    max_dd = dd.min()
+    years = (s.index[-1] - s.index[0]).days / 365.25
+    cagr = (n.iloc[-1] ** (1 / years) - 1) if years > 0 and n.iloc[-1] > 0 else np.nan
+    cagr_dd = cagr / abs(max_dd) if max_dd < 0 and pd.notna(cagr) else np.nan
+    return total_return, cagr, max_dd, cagr_dd
 
 
 def style_fig(fig, title, height, is_money):
@@ -289,11 +293,18 @@ try:
         z.metric(f'Ganancia / pérdida · {label}', money(view[label].iloc[-1] - view[label].iloc[0], True))
     for label in view.columns:
         st.markdown(f'<div class="section">{label}</div>', unsafe_allow_html=True)
-        r, d, q = stats(view[label])
-        x, y, z = st.columns(3)
-        x.metric(f'Rentabilidad {period_label}', pct(r))
-        y.metric('Drawdown máximo', pct(d))
-        z.metric('Rentabilidad / drawdown', ratio(q))
+        r, cagr, d, q = stats(view[label])
+        if year == 'Completo':
+            x, y, z, w = st.columns(4)
+            x.metric('Rentabilidad acumulada', pct(r))
+            y.metric('CAGR anualizado', pct(cagr))
+            z.metric('Drawdown máximo', pct(d))
+            w.metric('CAGR / Drawdown', ratio(q))
+        else:
+            x, y, z = st.columns(3)
+            x.metric(f'Rentabilidad {period_label}', pct(r))
+            y.metric('Drawdown máximo', pct(d))
+            z.metric('Rentabilidad / drawdown', ratio(r / abs(d) if d < 0 else np.nan))
     dd = (view / view.cummax() - 1) * 100
     fig = go.Figure()
     for label in dd.columns:

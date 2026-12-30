@@ -243,7 +243,8 @@ a, b, c = st.columns([2.2, 5, 1.4], vertical_alignment='bottom')
 with a:
     capital = st.number_input('Capital inicial ($)', min_value=1_000.0, value=INITIAL_CAPITAL, step=10_000.0, format='%.0f')
 with b:
-    year = st.radio('Año', [2022, 2023, 2024, 2025, 2026], index=4, horizontal=True)
+    year = st.radio('Periodo', ['Completo', 2022, 2023, 2024, 2025, 2026], index=0, horizontal=True)
+period_label = '2022–2026' if year == 'Completo' else str(year)
 with c:
     if st.button('↻ Actualizar', type='primary', use_container_width=True):
         st.cache_data.clear()
@@ -267,18 +268,18 @@ try:
         s = prices[ticker].reindex(equity.index).ffill()
         first_price = s.iloc[0]
         all_eq[label] = s * capital / first_price if pd.notna(first_price) and first_price > 0 else np.nan
-    view = all_eq.loc[(all_eq.index.year == year) & (all_eq.index <= today)].dropna()
+    view = all_eq.loc[((all_eq.index.year >= 2022) & (all_eq.index.year <= 2026) if year == 'Completo' else (all_eq.index.year == year)) & (all_eq.index <= today)].dropna()
     if view.empty:
-        st.warning(f'No hay sesiones de cartera disponibles en {year}.')
+        st.warning(f'No hay sesiones de cartera disponibles en {period_label}.')
         st.stop()
-    if year == today.year:
-        st.caption(f'{year}: datos hasta {view.index[-1]:%d/%m/%Y}.')
+    if year == 'Completo' or year == today.year:
+        st.caption(f'{period_label}: datos hasta {view.index[-1]:%d/%m/%Y}.')
     st.markdown('<div class="section">Evolución del patrimonio</div>', unsafe_allow_html=True)
     fig = go.Figure()
     for label in view.columns:
         fig.add_trace(go.Scatter(x=view.index, y=view[label], name=label, line=dict(color=COLORS[label], width=3 if label.startswith('Cartera') else 2.2),
                                  hovertemplate='%{x|%d/%m/%Y}<br><b>$%{y:,.0f}</b><extra>' + label + '</extra>'))
-    style_fig(fig, f'Valor de la cartera · {year}', 560, True)
+    style_fig(fig, f'Valor de la cartera · {period_label}', 560, True)
     st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False, 'responsive': True})
     st.markdown('<div class="section">Situación del periodo</div>', unsafe_allow_html=True)
     for label in ['Cartera', 'Cartera + coberturas']:
@@ -290,7 +291,7 @@ try:
         st.markdown(f'<div class="section">{label}</div>', unsafe_allow_html=True)
         r, d, q = stats(view[label])
         x, y, z = st.columns(3)
-        x.metric(f'Rentabilidad {year}', pct(r))
+        x.metric(f'Rentabilidad {period_label}', pct(r))
         y.metric('Drawdown máximo', pct(d))
         z.metric('Rentabilidad / drawdown', ratio(q))
     dd = (view / view.cummax() - 1) * 100
@@ -302,7 +303,7 @@ try:
                                  fillcolor='rgba(111,45,189,.12)' if label == 'Cartera + coberturas' else None,
                                  hovertemplate='%{x|%d/%m/%Y}<br><b>%{y:.2f}%</b><extra>' + label + '</extra>'))
     fig.add_hline(y=0, line_width=1, line_color='#94a3b8')
-    style_fig(fig, f'Curva de drawdown · {year}', 430, False)
+    style_fig(fig, f'Curva de drawdown · {period_label}', 430, False)
     st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False, 'responsive': True})
     latest = equity.loc[view.index[-1]]
     st.markdown('<div class="section">Composición al cierre del periodo</div>', unsafe_allow_html=True)
@@ -311,8 +312,8 @@ try:
     y.metric('Acciones invertidas actualmente', money(latest['Invertido']))
     z.metric('Cash (reserva inicial 25%)', money(latest['Cash']))
     w.metric('Posiciones abiertas', f"{int(latest['Posiciones'])}/{MAX_POSITIONS}")
-    st.subheader(f'Histórico de operaciones Long · {year}')
-    lh = long_history[(long_history['Entrada'].dt.year <= year) & (long_history['Salida'].isna() | (long_history['Salida'].dt.year >= year))].copy()
+    st.subheader(f'Histórico de operaciones Long · {period_label}')
+    lh = (long_history.copy() if year == 'Completo' else long_history[(long_history['Entrada'].dt.year <= year) & (long_history['Salida'].isna() | (long_history['Salida'].dt.year >= year))].copy())
     lh['Estado'] = np.where(lh['Fecha ejecución salida'].notna(), '🔴 Cerrada', np.where(lh['Sesión entrada'].notna(), '🟢 Abierta', '⚪ Futura'))
     lh['Duración (días)'] = ((lh['Fecha ejecución salida'].fillna(today) - lh['Sesión entrada']).dt.days).clip(lower=0)
     lh['Rentabilidad'] = lh['Ganancia / pérdida'] / lh['Importe inicial']
@@ -323,8 +324,8 @@ try:
         'Importe inicial': money, 'Importe final/actual': money,
         'Ganancia / pérdida': lambda v: money(v, True), 'Rentabilidad': pct,
         'Duración (días)': lambda v: '-' if pd.isna(v) else f'{int(v)} días'}), use_container_width=True, hide_index=True)
-    st.subheader(f'Histórico de coberturas Short QQQ · {year}')
-    hh = hedge_history[(hedge_history['Entrada'].dt.year <= year) & (hedge_history['Salida'].isna() | (hedge_history['Salida'].dt.year >= year))].copy()
+    st.subheader(f'Histórico de coberturas Short QQQ · {period_label}')
+    hh = (hedge_history.copy() if year == 'Completo' else hedge_history[(hedge_history['Entrada'].dt.year <= year) & (hedge_history['Salida'].isna() | (hedge_history['Salida'].dt.year >= year))].copy())
     hh['Estado'] = np.where(hh['Fecha ejecución cierre'].notna(), '🔴 Cerrada', np.where(hh['Sesión entrada'].notna(), '🟢 Abierta', '⚪ Futura'))
     hh['Rentabilidad'] = hh['Ganancia / pérdida'] / hh['Notional inicial'].replace(0, np.nan)
     hh = hh[['Ticker', 'Entrada', 'Salida', 'Estado', 'Valor invertido apertura', 'Notional inicial', 'Precio entrada QQQ', 'Precio final/actual QQQ', 'Ganancia / pérdida', 'Rentabilidad']].sort_values('Entrada', ascending=False)

@@ -8,8 +8,6 @@ import streamlit as st
 import yfinance as yf
 
 FILE = Path(__file__).with_name('Longs y shorts 1 1 1.xlsx')
-HEDGE_MULTIPLIER = 2.0
-LONG_WEIGHT = 1 / 8
 HEDGED_WEIGHT = .75 / 8
 st.set_page_config(page_title='Rentabilidad de la cartera', page_icon='📈', layout='wide', initial_sidebar_state='collapsed')
 st.markdown('''<style>:root{color-scheme:light!important}.block-container{max-width:1450px;padding-top:1.2rem} [data-testid="stSidebar"],[data-testid="collapsedControl"]{display:none!important} [data-testid="stMetric"]{border:1px solid #e2e8f0;border-radius:14px;padding:14px} .section{color:#64748b;font-weight:750;letter-spacing:.08em;margin:1rem 0 .5rem}</style>''', unsafe_allow_html=True)
@@ -52,18 +50,11 @@ def session(d, index):
     candidates = index[index >= pd.Timestamp(d)]
     return candidates[0] if len(candidates) else pd.NaT
 
-def simulate(trades, prices, hedged):
-    """Índice base 100. Ocho plazas con peso inicial fijo y sin rebalanceo.
-
-    Cada compra ocupa una plaza y recibe 1/8 (verde) o 0.75/8 (lila)
-    del índice en ese momento. Las posiciones existentes no se modifican.
-    Al cerrar, el importe de la posición pasa al efectivo. Si no hay ningún
-    Long, la exposición pasa a QQQ hasta la siguiente compra.
-    Los cortos QQQ mantienen unidades fijas desde su apertura hasta su cierre.
-    """
+def simulate(trades, prices):
+    """Solo cartera con coberturas: ocho plazas del 9,375%, sin rebalanceo."""
     idx = prices.index
     longs = trades[trades.side.eq('LONG')]
-    shorts = trades[trades.side.eq('SHORT')] if hedged else trades.iloc[0:0]
+    shorts = trades[trades.side.eq('SHORT')]
     buys, sells, opens, closes = {}, {}, {}, {}
     for i, r in longs.iterrows():
         b, e = session(r.entry, idx), session(r.exit, idx)
@@ -77,20 +68,14 @@ def simulate(trades, prices, hedged):
             opens.setdefault(b, []).append(i)
         if pd.notna(e):
             closes.setdefault(e, []).append(i)
-
     positions, active_shorts, hedge_log = {}, {}, {}
     cash, fallback_units = 100.0, 0.0
-    exposure = .75 if hedged else 1.0
-    slot_weight = HEDGED_WEIGHT if hedged else LONG_WEIGHT
     records = []
-
     for d in idx:
         row = prices.loc[d]
         qqq = float(row['QQQ'])
         if not np.isfinite(qqq) or qqq <= 0:
             raise ValueError(f'Precio QQQ inválido: {d:%d/%m/%Y}')
-
-        # Resultado diario de las coberturas, sin rebalancear acciones.
         for pos in active_shorts.values():
             cash += pos['units'] * (pos['previous'] - qqq)
             pos['previous'] = qqq
@@ -98,55 +83,39 @@ def simulate(trades, prices, hedged):
             if i in active_shorts:
                 pos = active_shorts.pop(i)
                 hedge_log[i]['pnl_indice'] = pos['units'] * (pos['entry_price'] - qqq)
-
-        # Ventas primero: liberan plazas para compras en la misma sesión.
         for i in sells.get(d, []):
             pos = positions.pop(i, None)
             if pos is not None:
                 cash += pos['units'] * float(row[pos['ticker']])
-
         new_buys = buys.get(d, [])
         if new_buys and fallback_units:
             cash += fallback_units * qqq
             fallback_units = 0.0
-
         if len(positions) + len(new_buys) > 8:
             raise ValueError(f'Más de 8 Longs activos el {d:%d/%m/%Y}.')
-
-        # La referencia para cada plaza es el patrimonio de esta sesión.
         equity_before = cash + sum(pos['units'] * float(row[pos['ticker']]) for pos in positions.values())
-        # Sin vender posiciones existentes, una plaza nueva no puede gastar más
-        # efectivo del disponible. Se limita la asignación si fuera necesario.
-        allocation = min(equity_before * slot_weight, max(cash, 0.0) / len(new_buys)) if new_buys else 0.0
+        allocation = min(equity_before * HEDGED_WEIGHT, max(cash, 0.0) / len(new_buys)) if new_buys else 0.0
         for i, ticker in new_buys:
             price = float(row[ticker])
             if not np.isfinite(price) or price <= 0:
                 raise ValueError(f'Precio inválido {ticker}: {d:%d/%m/%Y}')
             positions[i] = {'ticker': ticker, 'units': allocation / price}
             cash -= allocation
-
-        # QQQ únicamente cuando las ocho plazas están vacías.
         if not positions and fallback_units == 0:
             total = cash
-            fallback_units = total * exposure / qqq
-            cash = total * (1 - exposure)
-
+            fallback_units = total * .75 / qqq
+            cash = total * .25
         equity = cash + fallback_units * qqq + sum(
-            pos['units'] * float(row[pos['ticker']]) for pos in positions.values()
-        )
+            pos['units'] * float(row[pos['ticker']]) for pos in positions.values())
         if equity <= 0:
             raise ValueError(f'Índice no positivo: {d:%d/%m/%Y}')
-
         for i in opens.get(d, []):
             units = 1.5 * equity / qqq
             active_shorts[i] = {'units': units, 'previous': qqq, 'entry_price': qqq}
             hedge_log[i] = {'entry': d, 'exposicion': 1.5, 'entry_price': qqq}
         records.append((d, equity, len(positions)))
+    return pd.DataFrame(records, columns=['Fecha', 'Índice', 'Nº Longs']).set_index('Fecha'), hedge_log
 
-    result = pd.DataFrame(records, columns=['Fecha', 'Índice', 'Nº Longs']).set_index('Fecha')
-    return result, hedge_log
-
-# Nombres conocidos; si Yahoo no aporta metadatos, se conserva el ticker.
 INSTRUMENT_NAMES = {
     'QQQ':'Invesco QQQ Trust', 'PANW':'Palo Alto Networks', 'CRWD':'CrowdStrike',
     'AMD':'Advanced Micro Devices', 'HPE':'Hewlett Packard Enterprise', 'KVUE':'Kenvue',
@@ -168,30 +137,28 @@ INSTRUMENT_NAMES = {
     'OXY':'Occidental Petroleum', 'CF':'CF Industries', 'MOS':'Mosaic',
     'APA':'APA', 'COP':'ConocoPhillips', 'FANG':'Diamondback Energy',
     'TRGP':'Targa Resources', 'F':'Ford Motor', 'DDOG':'Datadog',
-    'DVN':'Devon Energy', 'IEX':'IDEX', 'FTNT':'Fortinet',
-    'BX':'Blackstone', 'IT':'Gartner',
+    'DVN':'Devon Energy', 'IEX':'IDEX', 'FTNT':'Fortinet', 'BX':'Blackstone', 'IT':'Gartner',
 }
 
 def operation_history(trades, prices, side):
-    rows=[]
+    rows = []
     for _, trade in trades.loc[trades.side.eq(side)].iterrows():
-        ticker=trade.ticker
-        entry=session(trade.entry,prices.index)
-        exit_session=session(trade.exit,prices.index) if pd.notna(trade.exit) else pd.NaT
-        final=prices.index[-1] if pd.isna(exit_session) else exit_session
-        entry_price=float(prices.at[entry,ticker]) if pd.notna(entry) else np.nan
-        exit_price=float(prices.at[final,ticker]) if pd.notna(entry) else np.nan
-        if np.isfinite(entry_price) and entry_price>0 and np.isfinite(exit_price):
-            performance=(exit_price/entry_price-1) if side=='LONG' else (entry_price-exit_price)/entry_price
+        ticker = trade.ticker
+        entry = session(trade.entry, prices.index)
+        exit_session = session(trade.exit, prices.index) if pd.notna(trade.exit) else pd.NaT
+        final = prices.index[-1] if pd.isna(exit_session) else exit_session
+        entry_price = float(prices.at[entry, ticker]) if pd.notna(entry) else np.nan
+        exit_price = float(prices.at[final, ticker]) if pd.notna(entry) else np.nan
+        if np.isfinite(entry_price) and entry_price > 0 and np.isfinite(exit_price):
+            performance = (exit_price / entry_price - 1) if side == 'LONG' else (entry_price - exit_price) / entry_price
         else:
-            performance=np.nan
-        rows.append({'Ticker':ticker,'Nombre':INSTRUMENT_NAMES.get(ticker,ticker),
-                     'Fecha compra':trade.entry.strftime('%d/%m/%Y'),
-                     'Fecha venta':trade.exit.strftime('%d/%m/%Y') if pd.notna(trade.exit) else '-',
-                     'Duración (días)':(final-entry).days if pd.notna(entry) else np.nan,
-                     'Rentabilidad':performance,'_fecha':trade.entry})
-    return pd.DataFrame(rows).sort_values('_fecha',ascending=False).drop(columns='_fecha')
-
+            performance = np.nan
+        rows.append({'Ticker': ticker, 'Nombre': INSTRUMENT_NAMES.get(ticker, ticker),
+                     'Fecha compra': trade.entry.strftime('%d/%m/%Y'),
+                     'Fecha venta': trade.exit.strftime('%d/%m/%Y') if pd.notna(trade.exit) else '-',
+                     'Duración (días)': (final - entry).days if pd.notna(entry) else np.nan,
+                     'Rentabilidad': performance, '_fecha': trade.entry})
+    return pd.DataFrame(rows).sort_values('_fecha', ascending=False).drop(columns='_fecha')
 
 def stats(series):
     series = series.dropna()
@@ -218,7 +185,7 @@ def chart_layout(fig, title, axis, money=False, height=500):
         tickprefix='$' if money else '', ticksuffix='' if money else '%'))
 
 st.title('Rentabilidad de la cartera')
-st.caption('Estrategia sin cobertura : 100% valor de mercado\n\nEstrategia con coberturas: 75% valor de mercado. 25% Cash. Cobertura QQQ ×2 sobre el 75% (150% del valor de mercado).')
+st.caption('Estrategia con coberturas: 75% valor de mercado. 25% Cash. Cobertura QQQ ×2 sobre el 75% (150% del valor de mercado).')
 left, right = st.columns([8, 1.5], vertical_alignment='bottom')
 with left:
     period = st.radio('Periodo', ['2022', '2023', '2024', '2025', '2026', 'COMPLETO'], index=5, horizontal=True, label_visibility='collapsed')
@@ -237,17 +204,16 @@ try:
         raise ValueError('Faltan precios para: ' + ', '.join(missing))
     first = session(trades.entry.min(), prices.index)
     prices = prices.loc[first:]
-    green, _ = simulate(trades, prices, False)
-    purple, hedge_log = simulate(trades, prices, True)
+    purple, hedge_log = simulate(trades, prices)
     spy = 100 * prices['SPY'] / prices['SPY'].iloc[0]
     qqq = 100 * prices['QQQ'] / prices['QQQ'].iloc[0]
-    all_eq = pd.concat([green['Índice'].rename('Cartera'), purple['Índice'].rename('Cartera + coberturas'),
+    all_eq = pd.concat([purple['Índice'].rename('Cartera + coberturas'),
                         spy.rename('S&P 500'), qqq.rename('Nasdaq 100')], axis=1).dropna()
     view = all_eq if period == 'COMPLETO' else all_eq.loc[all_eq.index.year == int(period)]
     if len(view) < 2:
         raise ValueError('No hay suficientes sesiones en el periodo seleccionado.')
-    colors = ['#087f8c', '#6f2dbd', '#e07a3f', '#2563eb']
-    labels = ['Cartera sin coberturas', 'Cartera + coberturas ×2', 'S&P 500', 'Nasdaq 100']
+    colors = ['#6f2dbd', '#e07a3f', '#2563eb']
+    labels = ['Cartera + coberturas ×2', 'S&P 500', 'Nasdaq 100']
     performance = (view / view.iloc[0] - 1) * 100
     fig = go.Figure()
     for col, color, label in zip(performance.columns, colors, labels):
@@ -272,10 +238,10 @@ try:
     for side, title in [('LONG', 'Histórico de operaciones Long'),
                         ('SHORT', 'Histórico de operaciones Short QQQ')]:
         st.subheader(title)
-        history=operation_history(trades, prices, side)
-        st.dataframe(history.style.format({'Rentabilidad':pct,
-                                           'Duración (días)':lambda v: f'{int(v)}' if pd.notna(v) else '-'}),
-                     use_container_width=True,hide_index=True)
+        history = operation_history(trades, prices, side)
+        st.dataframe(history.style.format({'Rentabilidad': pct,
+                                           'Duración (días)': lambda v: f'{int(v)}' if pd.notna(v) else '-'}),
+                     use_container_width=True, hide_index=True)
 except Exception as exc:
     st.error(f'No se ha podido generar el dashboard: {exc}')
     st.exception(exc)
